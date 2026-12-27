@@ -1,0 +1,62 @@
+name: ci
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show runner image
+        run: |
+          Get-ComputerInfo | Select-Object WindowsProductName, WindowsVersion, OsBuildNumber | Format-List
+          $PSVersionTable | Format-List
+
+      - name: Install Pester
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module Pester -MinimumVersion 5.0.0 -Force -Scope CurrentUser -SkipPublisherCheck
+
+      - name: Run tests
+        shell: pwsh
+        run: |
+          $config = New-PesterConfiguration
+          $config.Run.Path = './tests'
+          $config.Output.Verbosity = 'Detailed'
+          $config.Run.Exit = $true
+          Invoke-Pester -Configuration $config
+
+      - name: Collect Sysinternals Autoruns
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'Sysinternals'
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          Invoke-WebRequest -Uri 'https://download.sysinternals.com/files/Autoruns.zip' -OutFile (Join-Path $env:RUNNER_TEMP 'Autoruns.zip')
+          Expand-Archive -LiteralPath (Join-Path $env:RUNNER_TEMP 'Autoruns.zip') -DestinationPath $dest -Force
+          Get-ChildItem -LiteralPath $dest -Filter 'autorunsc*' | Select-Object Name, Length
+
+      - name: Run the check
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'Sysinternals'
+          ./Check-Compromise.ps1 -OutputPath (Join-Path $env:RUNNER_TEMP 'report') -IncludeAutoruns -SysinternalsPath $dest -EventDays 1
+
+      - name: Show the report
+        shell: pwsh
+        run: Get-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'report/compromise-report.md') -Raw
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compromise-report
+          path: ${{ runner.temp }}/report
+          if-no-files-found: error
